@@ -16,3 +16,8 @@ and `cycle1-fix` (retest); decisions: `bench/history/`.
 3. Alongside it: `zsh ~/BlenderStudio/guard.sh ~/BlenderStudio/bench/cycle2 0.95` (usage stop and memory guard)
    and `zsh ~/BlenderStudio/stats.sh` (machine stats). On a 16 GB Mac keep at most 2-4 Blenders running.
 4. Build pages: `uv run python bench/pages/build.py RUNS ARTIFACT_OUT docs TEXT.json [FIX_DIR]`.
+   After a change to `site_template.html` alone, `uv run python bench/pages/fill_site.py docs` is enough.
+
+The tools have changed since cycle 1 (24 December 2026): 46 tools instead of 43, renders take a `note`, and the
+instructions ask for a film strip at the end. The published numbers are from before that. `run.py` leaves the
+strip out of the pictures it judges.

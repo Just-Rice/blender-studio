@@ -30,4 +30,4 @@ def test_read_only_tools_are_not_destructive():
 if __name__ == "__main__":
     test_every_tool_has_all_four_hints()
     test_read_only_tools_are_not_destructive()
-    print("all 43 tools declare all four hints")
+    print(f"all {len(server.HINTS)} tools declare all four hints")

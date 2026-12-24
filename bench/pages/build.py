@@ -19,6 +19,8 @@ NAME = {"claude-haiku-4-5-20251001": "Claude Haiku 4.5", "claude-haiku-5-5": "Cl
         "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-opus-5-5": "Claude Opus 5.5",
         "gemini-3.8-flash": "Gemini 3.8 Flash"}
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+from fill_site import fill  # noqa: E402
 from tasks import TASKS as SUITE  # noqa: E402
 
 SHORT = {"mug": "Ceramic mug product shot", "hillside": "Rocky hillside", "busstop": "Three people at a bus stop",
@@ -317,20 +319,15 @@ assert "{{" not in page
 
 # ---- site ---------------------------------------------------------------
 bench = site_docs / "bench"
-site = (HERE / "site_template.html").read_text()
-values = {"{{SUMMARY_ROWS}}": rows, "{{CARDS}}": cards("bench/", bench, 4), "{{SHORT}}": text["short"],
-          "{{SHOWS}}": "\n".join(f"            <li>{f}</li>" for f in text["findings"]),
-          "{{NOT_SHOWN}}": "\n".join(f"            <li>{c}</li>" for c in text["caveats"]),
-          "{{CARD_NOTE}}": text["card_note"], "{{COMPARE_INTRO}}": text["intro"],
-          "{{HERO_RESULT}}": text["hero"]}
-for key, value in values.items():
-    assert key in site, key
-    site = site.replace(key, value)
-anchor = '  <section id="gemini">'
-site = site.replace(anchor, fixes("bench/", '  <section id="fixes">', False, trio_images(bench)) + "\n" + anchor)
-site = site.replace("</style>", TRIO_CSS + "</style>", 1)
-assert "{{" not in site
-(site_docs / "index.html").write_text(site)
+values = {"summary_rows": rows, "cards": cards("bench/", bench, 4), "short": text["short"],
+          "shows": "\n".join(f"            <li>{f}</li>" for f in text["findings"]),
+          "not_shown": "\n".join(f"            <li>{c}</li>" for c in text["caveats"]),
+          "card_note": text["card_note"], "compare_intro": text["intro"], "hero_result": text["hero"],
+          "fixes": fixes("bench/", '  <section id="fixes">', False, trio_images(bench)).rstrip(), "wins": wins,
+          "models": [{"name": NAME[m], "plain": avg(m, "plain"), "studio": avg(m, "studio")} for m in MODELS
+                     if avg(m, "plain") is not None]}
+(HERE / "site_values.json").write_text(json.dumps(values, indent=1, ensure_ascii=False), encoding="utf-8")
+site = fill(site_docs)
 used = set(re.findall(r"bench/([\w.-]+\.jpg)", site))
 for image in bench.glob("*.jpg"):
     if image.name not in used:

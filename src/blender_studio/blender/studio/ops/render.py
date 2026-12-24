@@ -1,7 +1,10 @@
 """Rendering: quick previews, final images, and a multi-angle sheet for spotting mistakes."""
+import os
+import shutil
+
 import bpy
 
-from .. import state, util
+from .. import progress, state, util
 from ..commands import command
 from .camera import direction, frame, make_camera
 
@@ -105,11 +108,29 @@ def _ensure_camera(scene):
         return {}
     from .camera import frame_camera
     frame_camera()
+    state.refresh()
     return {"note": "There was no camera, so one was framed on the whole scene. Use frame_camera to change it."}
 
 
+def _copy_to(picture, path):
+    """Put a finished picture where the caller asked, as a PNG. Returns where it went, and a note if it did not."""
+    path = os.path.abspath(os.path.expanduser(path))
+    root, ext = os.path.splitext(path)
+    if ext.lower() != ".png":
+        path = (root if ext.lower() in (".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".exr") else path) + ".png"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copyfile(picture, path)
+        return path, None
+    except OSError as error:
+        return picture, (f"The picture rendered fine but could not be saved to {path} ({error.strerror}). "
+                         f"It is at {picture} instead; copy it from there or give another path.")
+
+
 @command(mutates=False)
-def render(quality="preview", path=None, engine=None, samples=None, transparent=False, at_seconds=None):
+def render(quality="preview", path=None, engine=None, samples=None, transparent=False, at_seconds=None, note=None):
+    """Render the camera view as the next numbered frame. `note` says what is new in it, for the film strip."""
+    label = note
     quality = quality.lower()
     if quality not in QUALITY:
         raise ValueError(f"Unknown quality '{quality}'. Choose from: {', '.join(QUALITY)}")
@@ -124,24 +145,30 @@ def render(quality="preview", path=None, engine=None, samples=None, transparent=
     used = _configure(scene, engine, samples)
     scene.render.resolution_percentage = spec["percent"]
     scene.render.film_transparent = bool(transparent)
-    path = path or state.render_path(quality)
+    picture = state.frame_path(quality)
     if at_seconds is not None:
         scene.frame_set(util.to_frame(at_seconds))
     try:
         try:
-            _write(scene, path)
+            with progress.watching():
+                _write(scene, picture)
         except RuntimeError as error:
             # A heavy scene can exhaust the graphics card's memory; the CPU is slower but has more.
             if scene.render.engine != "CYCLES" or scene.cycles.device != "GPU" or "emory" not in str(error):
                 raise
             scene.cycles.device = "CPU"
-            _write(scene, path)
+            with progress.watching():
+                _write(scene, picture)
             used = "Cycles on CPU"
             note = {"note": " ".join(filter(None, [note.get("note"), "The graphics card ran out of memory, so this "
                                                    "render used the CPU instead."]))}
     finally:
         scene.render.resolution_percentage = 100
-    return {"path": path, "engine": used, "quality": quality,
+    number = state.add_frame(picture, quality, label, at_seconds=at_seconds)
+    if path:
+        path, problem = _copy_to(picture, path)
+        note = {"note": " ".join(filter(None, [note.get("note"), problem]))} if problem else note
+    return {"frame": number, "path": path or picture, "engine": used, "quality": quality,
             "size": [scene.render.resolution_x * spec["percent"] // 100,
                      scene.render.resolution_y * spec["percent"] // 100], **note}
 
@@ -180,7 +207,7 @@ def contact_sheet(subjects=None):
 
 
 @command(mutates=False)
-def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0, strip_frames=6):
+def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0, strip_frames=6, note=None):
     """Render the timeline to an MP4 video, plus a few still frames so the motion can be checked."""
     quality = quality.lower()
     if quality not in QUALITY:
@@ -188,7 +215,7 @@ def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0
     scene = bpy.context.scene
     if not scene.get("studio_animated") or scene.frame_end <= 1:
         raise ValueError("Nothing is animated yet. Use animate, animate_character, drop_objects or play_animation.")
-    note = _ensure_camera(scene)
+    label, note = note, _ensure_camera(scene)
     spec = QUALITY[quality]
     first = util.to_frame(start_seconds)
     last = util.to_frame(start_seconds + seconds) if seconds else scene.frame_end
@@ -197,7 +224,7 @@ def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0
     render, settings = scene.render, scene.render.image_settings
     saved = (scene.frame_start, scene.frame_end, scene.frame_current, render.resolution_x, render.resolution_y,
              render.resolution_percentage, render.filepath, render.film_transparent)
-    path = path or state.render_path("video", "mp4")
+    path = path or state.frame_path("video", "mp4")
     stills = []
     try:
         # H.264 needs even dimensions, so bake the scale into the size.
@@ -213,7 +240,8 @@ def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0
         render.ffmpeg.ffmpeg_preset = "GOOD"
         render.ffmpeg.audio_codec = "NONE"
         render.filepath = path
-        bpy.ops.render.render(animation=True)
+        with progress.watching(last - first + 1):
+            bpy.ops.render.render(animation=True)
         count = max(2, min(int(strip_frames), 12))
         for index in range(count):
             frame = first + round((last - first) * index / (count - 1))
@@ -225,5 +253,7 @@ def render_animation(path=None, quality="draft", seconds=None, start_seconds=0.0
         (scene.frame_start, scene.frame_end, frame_current, render.resolution_x, render.resolution_y,
          render.resolution_percentage, render.filepath, render.film_transparent) = saved
         scene.frame_set(frame_current)
-    return {"path": path, "engine": used, "seconds": round((last - first + 1) / util.fps(), 2),
+    middle = stills[len(stills) // 2]
+    number = state.add_frame(middle["path"], "video", label, video=path)
+    return {"frame": number, "path": path, "engine": used, "seconds": round((last - first + 1) / util.fps(), 2),
             "frames": last - first + 1, "fps": round(util.fps(), 2), "stills": stills, **note}

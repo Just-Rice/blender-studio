@@ -15,6 +15,19 @@ KINDS = {"hdri": "hdris", "texture": "textures", "model": "models"}
 
 def _get(url):
     try:
+        return _fetch(url)
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None) or getattr(exc, "code", None)
+        if status in (400, 404):
+            raise ValueError("Poly Haven does not have that one. Look for the right id with search_assets.") from None
+        why = f"it answered with error {status}" if status else "no connection"
+        raise ValueError(f"Could not reach Poly Haven ({why}). Nothing in the scene has changed. Check the internet "
+                         "connection and run this again, or carry on without it: apply_material and the built-in "
+                         "lighting styles work offline.") from None
+
+
+def _fetch(url):
+    try:
         import requests
         response = requests.get(url, headers=HEADERS, timeout=60)
         response.raise_for_status()
@@ -36,11 +49,10 @@ def _download(url, folder, filename=None):
 
 
 def _files(asset_id):
-    try:
-        return json.loads(_get(f"{API}/files/{asset_id}"))
-    except Exception as exc:
-        raise ValueError(f"Could not fetch '{asset_id}' from Poly Haven ({exc}). "
-                         "Check the id with search_assets, and the internet connection.")
+    files = json.loads(_get(f"{API}/files/{asset_id}"))
+    if not files:
+        raise ValueError(f"Poly Haven has nothing called '{asset_id}'. Look for the right id with search_assets.")
+    return files
 
 
 def _pick(options, resolution):

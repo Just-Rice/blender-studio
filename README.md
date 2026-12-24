@@ -7,7 +7,12 @@ Project page: https://just-rice.github.io/blender-studio/
 Blender can already be scripted, but an AI writing raw scripts tends to produce flat, grey
 "programmer art". Blender Studio gives the AI what a photographer has: ready-made lighting rigs,
 real materials, a camera that frames the subject by itself, and above all the ability to
-**render, look at the picture, and fix it**.
+**render, look at the picture, and fix it**. You see every try, and you can go back to any of them.
+
+![A strip of film with four renders of a perfume bottle, each with a note in red pencil saying what changed, and the last one circled](docs/film-strip.jpg)
+
+*Four of the nine renders Claude Opus 5.5 made for one benchmark request. The strip is what `film_strip` draws; these notes
+were written afterwards for this page.*
 
 | | | |
 | --- | --- | --- |
@@ -54,6 +59,19 @@ claude mcp add blender-studio -- uvx --from git+https://github.com/Just-Rice/ble
 
 Then ask for something: *"Make a product shot of a ceramic mug on a warm backdrop."*
 
+## Frames, and going back
+
+Every render is a numbered frame, and each one remembers the scene it was made from. The number is the same in
+the chat, in the file name and on the strip.
+
+- **"Show me how it got there."** `film_strip` draws every frame in order with a note under each saying what
+  changed, and circles the one that was kept.
+- **"Go back to frame 2."** `go_to_frame` puts the whole scene back. The later frames stay on the roll.
+- **"Undo that."** `undo` steps back through the last 15 changes and says what it undid; `redo` brings them back.
+- **If Blender closes**, it starts again by itself with the scene as it was after the last finished step. At most
+  that one step is lost, and the message names it.
+- Slow renders report how far along they are, in apps that show it.
+
 ## What the AI can do
 
 | Tool | What it does |
@@ -76,14 +94,18 @@ Then ask for something: *"Make a product shot of a ceramic mug on a warm backdro
 | `frame_camera` | Nine shot types with automatic framing, lens choice and background blur |
 | `set_look` | Seven overall moods: clean, cinematic, pastel, moody, vivid, flat, monochrome |
 | `scene_check` | Finds floating objects, missing lights, subjects out of frame and more |
-| `render_preview`, `contact_sheet` | Shows the AI its own work, with exposure warnings |
+| `render_preview` | Shows the AI its own work, with exposure warnings |
+| `contact_sheet` | One object from five angles, to check its shape |
 | `render_final` | Full-quality image |
 | `search_assets`, `apply_texture`, `import_asset` | Free lighting, textures and models from [Poly Haven](https://polyhaven.com) |
 | `import_model`, `export_model`, `save_blend`, `open_in_blender` | Files in and out (.glb, .obj, .stl, .fbx, .usd, .blend) |
-| `undo` | Steps back through the last 15 changes |
+| `undo`, `redo` | Steps back and forward through the last 15 changes, and says what each one was |
+| `go_to_frame` | Puts the scene back as it was for any numbered render |
+| `film_strip` | Every render in order on one strip, with notes, and the keeper circled |
 | `design_guide`, `list_presets` | The craft rules and the full preset list |
 
-Pictures and scene files are saved in a `BlenderStudio` folder in your home folder.
+Pictures and scene files are saved in a `BlenderStudio` folder in your home folder, one folder per chat:
+`renders/frame-03-preview.png` was made from `frames/frame-03.blend`.
 
 ## Try it with another AI
 
@@ -97,12 +119,12 @@ GEMINI_API_KEY=... uv run python examples/gemini_demo.py out "a toy rocket on a 
 ## Does it help?
 
 A benchmark gives the same request to the same model with plain Blender scripting and with these tools,
-and a blind judge compares the pictures. In the latest round, run after fixing what the first round
-exposed, the Blender Studio picture was judged better in 9 of 12 pairs, with an average of 6.1 against
-4.7 out of 10. Every Claude model tested averaged higher with the tools, and no tool call failed, though
-the tools cost more tokens to read. The pictures are on
-[the project page](https://just-rice.github.io/blender-studio/#compare) and the full numbers, limits and
-the first round are in [bench/RESULTS.md](bench/RESULTS.md).
+and a blind judge compares the pictures. In the latest round, four Claude models on eight requests, the
+Blender Studio picture was judged better in 21 of 32 pairs, plain Blender's in 7, and 4 were ties. The average
+was 5.6 against 4.3 out of 10. The smaller models gain most; Opus 5.5 came out level. The judge was Claude Opus
+5.5, with one attempt per pair. You can judge some pairs yourself on
+[the project page](https://just-rice.github.io/blender-studio/#results), and the full numbers, limits and
+earlier rounds are in [bench/RESULTS.md](bench/RESULTS.md).
 
 ## Options
 
@@ -131,6 +153,8 @@ program you run. Use it with AI apps you trust, and keep their approval prompts 
 git clone https://github.com/Just-Rice/blender-studio
 cd blender-studio
 uv run python tests/smoke.py              # builds and renders a test scene
+uv run python tests/break_it.py           # closes Blender mid-scene, cuts the internet, and so on: run before a release
+uv run python tests/test_strip.py         # draws the film strip from awkward rolls (no Blender needed)
 uv run python tests/motion.py out         # sculpting, people, animation, physics, video
 uv run python tests/mcp_client.py         # talks to the server the way an AI app does
 uv run python examples/showcase.py out    # renders the three pictures above
