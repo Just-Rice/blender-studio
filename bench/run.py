@@ -46,6 +46,10 @@ def server_config(arm, run_dir):
             "env": {"BLENDER_STUDIO_HOME": str(run_dir / "blender")}}
 
 
+# Shows the renders again on one strip. Counting it would hand the judge the strip as the final picture.
+NOT_A_PICTURE = {"film_strip"}
+
+
 def save_image(run_dir, count, data):
     path = run_dir / f"shot-{count:02d}.jpg"
     path.write_bytes(base64.b64decode(data))
@@ -99,7 +103,7 @@ def run_claude(model, task, arm, run_dir):
                         or str(block.get("content"))
                     metrics["errors"].append({"tool": names.get(block.get("tool_use_id")), "error": text[:300]})
                 for item in content:
-                    if item.get("type") == "image":
+                    if item.get("type") == "image" and names.get(block.get("tool_use_id")) not in NOT_A_PICTURE:
                         metrics["renders"] += 1
                         metrics["shots"].append(save_image(run_dir, metrics["renders"], item["source"]["data"]))
         if event.get("type") == "rate_limit_event":
@@ -233,15 +237,17 @@ async def run_gemini_async(model, task, arm, run_dir):
                 text = "\n".join(c.text for c in result.content if c.type == "text")
                 metrics["tool_calls"] += 1
                 metrics["last_call"] = "render" if call["name"] in ("render_image", "render_preview", "render_final",
-                                                                     "render_frames", "render_animation") else "other"
+                                                                     "render_frames", "render_animation") else \
+                    metrics.get("last_call") if call["name"] in NOT_A_PICTURE else "other"
                 metrics["tools_used"][call["name"]] = metrics["tools_used"].get(call["name"], 0) + 1
                 if result.isError:
                     metrics["tool_errors"] += 1
                     metrics["errors"].append({"tool": call["name"], "error": text[:300]})
                 for item in result.content:
                     if item.type == "image":
-                        metrics["renders"] += 1
-                        metrics["shots"].append(save_image(run_dir, metrics["renders"], item.data))
+                        if call["name"] not in NOT_A_PICTURE:
+                            metrics["renders"] += 1
+                            metrics["shots"].append(save_image(run_dir, metrics["renders"], item.data))
                         pictures.append({"inlineData": {"mimeType": item.mimeType, "data": item.data}})
                 answer = {"name": call["name"], "response": {"result": text[:6000]}}
                 if "id" in call:

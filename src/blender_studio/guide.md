@@ -7,9 +7,14 @@ follow that instead. The staging tools are optional too: custom lights, shapes a
 ## The loop
 - Build, then `scene_check`, then `render_preview`, then look hard at the picture and name what is wrong.
 - Change one or two things, render again. Expect three to six rounds. Stop when nothing bothers you.
+- Every render is a numbered frame. Give it a `note` in under ten words, like a pencil mark on a contact
+  sheet: what was wrong and what you did ("Too dark, moved the big light left").
+- If a frame was better than the ones after it, `go_to_frame` puts its whole scene back. Do that instead
+  of trying to retrace your steps.
 - Use `contact_sheet` whenever you build something from several parts: parts that look joined from the
   front are often floating apart from the side.
-- `render_final` is last, and only once.
+- `render_final` is last, and only once. Then `film_strip(keeper=...)` shows the person how the picture
+  got there, with the one you chose circled.
 
 ## Shape
 - Nothing in the real world has a perfectly sharp edge. Run `add_polish` on almost everything.
@@ -88,7 +93,10 @@ Ask each time:
 - Would this look at home in a design portfolio? If not, what is the single biggest thing letting it down?
 
 ## When things go wrong
-- Every change is checkpointed. `undo` steps back; it is cheaper than repairing a mess.
+- Every change is saved. `undo` steps back, `redo` steps forward again, `go_to_frame` returns to a whole
+  picture. All three are cheaper than repairing a mess.
+- If Blender closes, it starts again by itself with the scene as it was after the last finished step. The
+  message says what was kept. Tell the person in a sentence, redo the lost step, and carry on.
 - A tool that fails rolls the scene back by itself, so read the error, fix the call and try again.
 - Brush-level sculpting, photoreal faces, real clothing and hand-keyed acting are beyond these tools.
   Use `import_asset` or `import_model` for complex ready-made objects and characters, and concentrate

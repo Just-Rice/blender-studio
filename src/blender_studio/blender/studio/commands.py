@@ -1,7 +1,7 @@
 """Command registry. Each command is a plain function taking JSON-friendly keyword arguments."""
 import importlib
 
-from . import state
+from . import state, words
 
 _registry = {}
 
@@ -25,15 +25,32 @@ def dispatch(name, args):
     fn, mutates = _registry[name]
     if not mutates:
         return fn(**args)
-    state.checkpoint(name)
+    state.catch_up()
     try:
-        return fn(**args)
+        result = fn(**args)
     except Exception:
         # A failed change must not leave a half-built scene behind.
-        state.undo(1)
+        state.roll_back()
         raise
+    state.record(words.describe(name, args, result))
+    return result
 
 
 @command(mutates=False)
 def undo(steps=1):
     return state.undo(steps)
+
+
+@command(mutates=False)
+def redo(steps=1):
+    return state.redo(steps)
+
+
+@command(mutates=False)
+def go_to_frame(frame):
+    return state.go_to_frame(frame)
+
+
+@command(mutates=False)
+def roll(keeper=None):
+    return state.roll(keeper)

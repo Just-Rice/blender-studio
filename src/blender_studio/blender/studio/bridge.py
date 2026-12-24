@@ -10,7 +10,7 @@ import traceback
 
 import bpy
 
-from . import commands, state
+from . import commands, progress, state
 
 _requests = queue.Queue()
 
@@ -22,14 +22,25 @@ def _client_thread(conn):
                 continue
             reply = queue.Queue(1)
             _requests.put((line, reply))
-            stream.write(reply.get() + b"\n")
-            stream.flush()
+            finished = False
+            while not finished:  # any number of progress lines, then the answer
+                data, finished = reply.get()
+                stream.write(data + b"\n")
+                stream.flush()
 
 
 def _accept_loop(server):
     while True:
         conn, _ = server.accept()
         threading.Thread(target=_client_thread, args=(conn,), daemon=True).start()
+
+
+def _answer(line, reply):
+    progress.listener = lambda update: reply.put((json.dumps({"progress": update}).encode(), False))
+    try:
+        reply.put((_handle(line), True))
+    finally:
+        progress.listener = None
 
 
 def _handle(line):
@@ -67,7 +78,7 @@ def _pump_timer():
             line, reply = _requests.get_nowait()
         except queue.Empty:
             return 0.05
-        reply.put(_handle(line))
+        _answer(line, reply)
 
 
 def _exit_when_parent_closes():
@@ -83,7 +94,7 @@ def _serve_blocking():
     """Background mode: this script owns the main thread, so loop here."""
     while True:
         line, reply = _requests.get()
-        reply.put(_handle(line))
+        _answer(line, reply)
 
 
 def main():
@@ -93,12 +104,19 @@ def main():
     parser.add_argument("--watch-stdin", action="store_true")
     parser.add_argument("--keep-startup-scene", action="store_true")
     parser.add_argument("--session-dir", default="")
+    parser.add_argument("--resume", type=int, default=None,
+                        help="carry on with the session in --session-dir, this many steps before its newest")
     args = parser.parse_args(argv)
 
     state.init(args.session_dir)
     commands.load_all()
-    if not args.keep_startup_scene:
-        commands.dispatch("new_scene", {})
+    from .ops import scene
+    if args.resume is not None:
+        state.resume(args.resume)
+    else:
+        if not args.keep_startup_scene:
+            scene.new_scene()
+        state.begin()
 
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

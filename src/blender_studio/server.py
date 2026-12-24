@@ -1,4 +1,5 @@
 """Blender Studio MCP server: tools that let any AI model make good-looking 3D art in Blender."""
+import asyncio
 import atexit
 import io
 import json
@@ -6,11 +7,12 @@ import subprocess
 from pathlib import Path
 from typing import Literal, Optional, Union
 
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.fastmcp import Context, FastMCP, Image
 from mcp.types import ToolAnnotations
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
+from . import strip
 from .launcher import Blender, BlenderError, find_blender
 
 GUIDE = (Path(__file__).parent / "guide.md").read_text(encoding="utf-8")
@@ -31,7 +33,14 @@ The staging tools are a fast route to a solid result, not a rulebook: if your ow
 materials in run_python would look better, use them. Spend your effort on the subject's detail.
 
 Never finish without looking at a render. design_guide has optional craft tips.
-Units are metres, Z is up, the front of the scene faces -Y. Every change can be reversed with undo."""
+Units are metres, Z is up, the front of the scene faces -Y.
+
+Keep the person in the picture. Every render is a numbered frame that remembers its scene; use the same numbers
+when you talk ("Frame 3 is brighter"). Give each render a short `note` saying what you changed and why. Before a
+slow render, say which frame is developing. At the end, call film_strip with the frame you chose, show it, and
+tell them they can go back to any frame. To reverse something: undo, redo, or go_to_frame.
+If a result has `recovered`, or an error says the film snapped, tell them in a sentence what was kept and what
+you are redoing, then carry on."""
 
 Names = Optional[Union[str, list[str]]]
 Color = Optional[Union[str, list[Union[float, str]]]]
@@ -41,11 +50,25 @@ blender = Blender()
 atexit.register(blender.close)
 
 
-def call(cmd, **args):
+def call(cmd, on_progress=None, **args):
     try:
-        return blender.call(cmd, **args)
+        return blender.call(cmd, on_progress=on_progress, **args)
     except BlenderError as exc:
         raise ValueError(str(exc)) from None
+
+
+async def _call_slowly(ctx, saying, cmd, **args):
+    """Run a render without holding up the connection, telling the app how far along it is."""
+    loop, sent = asyncio.get_running_loop(), []
+
+    def tell(share):  # called from the worker thread, which must never wait for the loop
+        message = f"{saying}: {share:.0%}"
+        loop.call_soon_threadsafe(lambda: sent.append(loop.create_task(ctx.report_progress(share, 1.0, message))))
+
+    try:
+        return await asyncio.to_thread(call, cmd, on_progress=tell, **args)
+    finally:
+        await asyncio.gather(*sent, return_exceptions=True)
 
 
 def _jpeg(image, longest=1280):
@@ -143,8 +166,22 @@ def run_python(code: str) -> dict:
 
 @mcp.tool()
 def undo(steps: int = 1) -> dict:
-    """Step back to how the scene was before the last change (up to 15 changes)."""
+    """Step back to how the scene was before the last change (up to 15 changes). Says what was undone.
+    To return to an earlier picture, go_to_frame is quicker."""
     return call("undo", steps=steps)
+
+
+@mcp.tool()
+def redo(steps: int = 1) -> dict:
+    """Bring back what undo took away. Works until the scene is changed again."""
+    return call("redo", steps=steps)
+
+
+@mcp.tool()
+def go_to_frame(frame: int) -> dict:
+    """Put the whole scene back as it was when that numbered frame was rendered, to carry on from there.
+    Later frames stay on the roll, so you can go forward again. undo reverses this too."""
+    return call("go_to_frame", frame=frame)
 
 
 # --- making it look good ---------------------------------------------------
@@ -258,25 +295,27 @@ def scene_check() -> dict:
     return call("scene_check")
 
 
-def _render(quality, **args):
-    result = call("render", quality=quality, **args)
+async def _render(ctx, quality, **args):
+    result = await _call_slowly(ctx, "Developing the picture", "render", quality=quality, **args)
     image = PILImage.open(result["path"])
     notes = _exposure_notes(image)
-    summary = {"saved_to": result["path"], "engine": result["engine"], "size": result["size"]}
+    summary = {"frame": result["frame"], "saved_to": result["path"], "engine": result["engine"],
+               "size": result["size"]}
     if notes:
         summary["exposure_warnings"] = notes
-    if "note" in result:
-        summary["note"] = result["note"]
+    summary.update({key: result[key] for key in ("note", "recovered") if key in result})
     return [_jpeg(image), json.dumps(summary)]
 
 
 @mcp.tool()
-def render_preview(quality: Literal["draft", "preview"] = "preview", at_seconds: Optional[float] = None) -> list:
+async def render_preview(ctx: Context, quality: Literal["draft", "preview"] = "preview",
+                         at_seconds: Optional[float] = None, note: Optional[str] = None) -> list:
     """Render the camera view quickly and return the picture so you can judge it. 'draft' is half size and
     fastest. Look closely at composition, lighting and materials, then fix and render again. Each render is
-    also saved as a PNG in the session folder.
-    at_seconds picks a moment of an animation to look at."""
-    return _render(quality, at_seconds=at_seconds)
+    the next numbered frame, saved as a PNG with its scene.
+    note says in under ten words what you changed for this frame ("Moved the light behind the glass"); it is
+    written under the frame on the film strip. at_seconds picks a moment of an animation to look at."""
+    return await _render(ctx, quality, at_seconds=at_seconds, note=note)
 
 
 def _sheet(cells, columns, cell_w, cell_h):
@@ -292,38 +331,70 @@ def _sheet(cells, columns, cell_w, cell_h):
 
 
 @mcp.tool()
-def render_animation(
+async def render_animation(
+    ctx: Context,
     quality: Literal["draft", "preview", "final"] = "draft",
     path: Optional[str] = None,
     seconds: Optional[float] = None,
     start_seconds: float = 0.0,
+    note: Optional[str] = None,
 ) -> list:
     """Render the animation to an MP4 video file and return a strip of still frames from it so you can check
     the motion. 'draft' is half size and quick; 'preview' is full size; 'final' uses the slow, realistic
-    renderer (minutes per second of video). seconds limits the length; by default the whole timeline is rendered."""
-    result = call("render_animation", quality=quality, path=path, seconds=seconds, start_seconds=start_seconds)
+    renderer (minutes per second of video). seconds limits the length; by default the whole timeline is rendered.
+    note is as for render_preview."""
+    result = await _call_slowly(ctx, "Developing the video", "render_animation", quality=quality, path=path,
+                                seconds=seconds, start_seconds=start_seconds, note=note)
     first = PILImage.open(result["stills"][0]["path"])
     cell_w = 420
     cell_h = round(cell_w * first.height / first.width)
-    strip = _sheet([(f"{s['seconds']}s", s["path"]) for s in result["stills"]], 3, cell_w, cell_h)
-    summary = {key: result[key] for key in ("path", "engine", "seconds", "frames", "fps", "note") if key in result}
-    return [_jpeg(strip, 1280), json.dumps({"video_saved_to": summary.pop("path"), **summary})]
+    stills = _sheet([(f"{s['seconds']}s", s["path"]) for s in result["stills"]], 3, cell_w, cell_h)
+    summary = {key: result[key] for key in ("path", "frame", "engine", "seconds", "frames", "fps", "note", "recovered")
+               if key in result}
+    return [_jpeg(stills, 1280), json.dumps({"video_saved_to": summary.pop("path"), **summary})]
 
 
 @mcp.tool()
-def render_final(path: Optional[str] = None, samples: int = 256, transparent: bool = False) -> list:
+async def render_final(ctx: Context, path: Optional[str] = None, samples: int = 256, transparent: bool = False,
+                       note: Optional[str] = None) -> list:
     """Render the finished image at full quality with the Cycles path tracer (slower, most realistic) and
-    save it as a PNG. path is where to save it; transparent removes the background."""
-    return _render("final", path=path, samples=samples, transparent=transparent)
+    save it as a PNG. path is where to save it; transparent removes the background. note is as for render_preview."""
+    return await _render(ctx, "final", path=path, samples=samples, transparent=transparent, note=note)
+
+
+@mcp.tool()
+def film_strip(keeper: Optional[int] = None) -> list:
+    """Show how the picture improved: every numbered frame in order on one strip of film, each with its note.
+    keeper circles the frame you or the person chose (0 removes the circle). Show this when you finish, and
+    whenever someone asks what changed or wants to choose. contact_sheet is different: one object, five angles."""
+    roll = call("roll", keeper=keeper)
+    if not roll["frames"]:
+        raise ValueError("Blank roll: nothing has been rendered yet. Build something simple first, like a ceramic mug on "
+                         "a warm backdrop, then call render_preview.")
+    shown = strip.choose(roll["frames"], roll["keeper"])
+    picture = strip.draw_strip(shown, roll["keeper"])
+    saved = Path(roll["session_dir"]) / "film-strip.png"
+    picture.save(saved)
+    summary = {"frames": [{"frame": frame["frame"], "note": strip.note_for(frame), "picture": frame["path"],
+                           **({"video": frame["video"]} if frame.get("video") else {}),
+                           **({} if frame["can_go_back"] else {"can_go_back": False})} for frame in shown],
+               "keeper": roll["keeper"], "scene_is_from_frame": roll["current"], "saved_to": str(saved)}
+    if len(shown) < len(roll["frames"]):
+        summary["left_out"] = f"{len(roll['frames']) - len(shown)} middle frames are not drawn, but go_to_frame opens them."
+    if "recovered" in roll:
+        summary["recovered"] = roll["recovered"]
+    return [_jpeg(picture, 1440), json.dumps(summary, ensure_ascii=False)]
 
 
 @mcp.tool()
 def contact_sheet(subjects: Names = None) -> list:
     """Show the subject from five angles (front, right, back, top, three-quarter) in plain studio shading.
     Use it to check shape, proportions and that parts actually join up, which a single view can hide."""
-    views = call("contact_sheet", subjects=subjects)["views"]
+    result = call("contact_sheet", subjects=subjects)
+    views = result["views"]
     sheet = _sheet([(view["label"], view["path"]) for view in views], 3, 480, 360)
-    return [_jpeg(sheet, 1440), "Views: " + ", ".join(view["label"] for view in views)]
+    text = "Views: " + ", ".join(view["label"] for view in views)
+    return [_jpeg(sheet, 1440), " ".join(filter(None, [text, result.get("recovered")]))]
 
 
 # --- organic shapes --------------------------------------------------------
@@ -643,7 +714,9 @@ HINTS = {
     "list_animations": (True, False, True, False), "search_assets": (True, False, True, True),
     "new_scene": (False, True, True, False), "delete_objects": (False, True, True, False),
     "clear_animation": (False, True, True, False), "boolean": (False, True, False, False),
-    "undo": (False, True, False, False), "pose_character": (False, True, True, False),
+    "undo": (False, True, False, False), "redo": (False, False, False, False),
+    "go_to_frame": (False, True, True, False), "film_strip": (False, False, True, False),
+    "pose_character": (False, True, True, False),
     "run_python": (False, True, False, True), "save_blend": (False, True, True, False),
     "export_model": (False, True, True, False), "open_in_blender": (False, True, False, False),
     "render_preview": (False, False, False, False), "render_final": (False, True, False, False),
