@@ -20,7 +20,7 @@ def _client_thread(conn):
         for line in stream:
             if not line.strip():
                 continue
-            reply = queue.Queue()
+            reply = queue.Queue(1)
             _requests.put((line, reply))
             finished = False
             while not finished:  # any number of progress lines, then the answer
